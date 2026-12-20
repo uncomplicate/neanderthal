@@ -146,6 +146,19 @@
              (dotimes [i m]
                (div! (row a i) (row b i) (row y i)))
              (= expected (ge-entries y)) => true))
+    (facts "Vectors: all combinations of strided and contiguous."
+           (let [a (ge-of as :column)
+                 b (ge-of bs :column)
+                 expected-row (fn [i] (mapv #(nth expected (+ (long i) (* m (long %)))) (range n)))
+                 row-entries (fn [x] (vec (transfer! x (->array n))))
+                 strided (fn [x i] (row x i))
+                 contiguous (fn [x i] (copy! (row x i) (vctr factory n)))]
+             (doseq [of-a [strided contiguous]
+                     of-b [strided contiguous]
+                     of-y [strided contiguous]
+                     i [0 3 6]]
+               (= (expected-row i)
+                  (row-entries (div! (of-a a i) (of-b b i) (of-y (ge factory m n) i)))) => true)))
     (facts "Matrices: all combinations of layouts, whole and with gaps."
            (doseq [a [(ge-of as :column) (ge-of as :row)]
                    b [(ge-of bs :column) (ge-of bs :row)]
@@ -153,7 +166,32 @@
              (= expected (ge-entries (div! a b (ge factory m n {:layout layout})))) => true)
            (doseq [layout [:column :row]]
              (= expected (ge-entries (div! (sub-of as layout) (sub-of bs layout)
-                                           (sub-of (repeat (* m n) 0) layout)))) => true))))
+                                           (sub-of (repeat (* m n) 0) layout)))) => true)
+           (let [zeros (repeat (* m n) 0)]
+             (doseq [of-a [ge-of sub-of]
+                     of-b [ge-of sub-of]
+                     of-y [ge-of sub-of]
+                     layout-a [:column :row]
+                     layout-b [:column :row]
+                     layout-y [:column :row]]
+               (= expected (ge-entries (div! (of-a as layout-a) (of-b bs layout-b)
+                                             (of-y zeros layout-y)))) => true)))
+    (facts "Triangular and symmetric matrices."
+           (let [k 50
+                 sq-as (take (* k k) as)
+                 sq-bs (take (* k k) bs)]
+             (doseq [uplo [:lower :upper]
+                     layout-a [:column :row]
+                     layout-b [:column :row]
+                     layout-y [:column :row]
+                     [constructor options] [[tr {}] [sy {}]]]
+               (let [a (constructor factory k sq-as (assoc options :layout layout-a :uplo uplo))
+                     b (constructor factory k sq-bs (assoc options :layout layout-b :uplo uplo))
+                     y (div! a b (constructor factory k (assoc options :layout layout-y :uplo uplo)))]
+                 (every? true? (for [i (range k) j (range k)
+                                     :when (if (= :lower uplo) (<= (long j) (long i)) (<= (long i) (long j)))]
+                                 (= (quotient (a i j) (b i j)) (->real (y i j)))))
+                 => true))))))
 
 (test-exact-div accelerate-double double double-array)
 (test-exact-div accelerate-float float float-array)
