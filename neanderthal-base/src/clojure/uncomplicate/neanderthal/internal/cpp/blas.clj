@@ -124,7 +124,7 @@
                   (let [start# (.start nav-c# reg-c# j#)
                         ~len (- (.end nav-c# reg-c# j#) start#)]
                     (.position ~buff-a (.index stor-a# start# j#))
-                    (.position ~buff-b (.index stor-a# start# j#))
+                    (.position ~buff-b (.index stor-b# start# j#))
                     (.position ~buff-c (.index stor-c# start# j#))
                     ~expr))))
             (and (= (navigator ~a) (navigator ~b)))

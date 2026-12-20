@@ -10,7 +10,8 @@
     uncomplicate.neanderthal.accelerate-test
   (:require [midje.sweet :refer [facts throws =>]]
             [uncomplicate.neanderthal
-             [core :refer [ge tr sy gb tr tb sb sp tp gt dt st gd]]
+             [core :refer [ge tr sy gb tr tb sb sp tp gt dt st gd vctr row submatrix copy! transfer!]]
+             [vect-math :refer [div div!]]
              [native :refer [factory-by-type]]
              [block-test :as block-test]
              [real-test :as real-test]
@@ -113,6 +114,87 @@
 
 (math-test/test-all-host accelerate-double)
 (math-test/test-all-host accelerate-float)
+
+;; Division must be correctly rounded (IEEE 754), also with strides, offsets, and mixed layouts.
+(defn test-exact-div [factory ->real ->array]
+  (let [m 7
+        n 300
+        rnd (java.util.Random. 42)
+        as (vec (repeatedly (* m n) #(->real (- (.nextInt rnd 10000000) 3000000))))
+        bs (vec (repeatedly (* m n) #(->real (inc (.nextInt rnd 1000)))))
+        quotient (fn [x y] (->real (/ (double x) (double y))))
+        expected (mapv quotient as bs)
+        entries (fn [x] (vec (transfer! x (->array (* m n)))))
+        ;; The entries in column-major order, whatever the layout of the matrix.
+        ge-entries (fn [x] (entries (copy! x (ge factory m n))))
+        ge-of (fn [source layout] (copy! (ge factory m n source) (ge factory m n {:layout layout})))
+        sub-of (fn [source layout]
+                 (copy! (ge factory m n source)
+                        (submatrix (ge factory (+ 2 m) (+ 3 n) {:layout layout}) 1 2 m n)))]
+    (facts "The smallest example."
+           (vec (transfer! (div (vctr factory [-300 5 0]) (vctr factory [100 0 7])) (->array 3)))
+           => [-3.0 ##Inf 0.0])
+    (facts "Contiguous vectors."
+           (= expected (entries (div (vctr factory as) (vctr factory bs)))) => true)
+    (facts "In place, for both operands."
+           (let [a (vctr factory as)] (= expected (entries (div! a (vctr factory bs) a)))) => true
+           (let [b (vctr factory bs)] (= expected (entries (div! (vctr factory as) b b)))) => true)
+    (facts "Vectors with strides."
+           (let [a (ge-of as :column)
+                 b (ge-of bs :column)
+                 y (ge factory m n)]
+             (dotimes [i m]
+               (div! (row a i) (row b i) (row y i)))
+             (= expected (ge-entries y)) => true))
+    (facts "Vectors: all combinations of strided and contiguous."
+           (let [a (ge-of as :column)
+                 b (ge-of bs :column)
+                 expected-row (fn [i] (mapv #(nth expected (+ (long i) (* m (long %)))) (range n)))
+                 row-entries (fn [x] (vec (transfer! x (->array n))))
+                 strided (fn [x i] (row x i))
+                 contiguous (fn [x i] (copy! (row x i) (vctr factory n)))]
+             (doseq [of-a [strided contiguous]
+                     of-b [strided contiguous]
+                     of-y [strided contiguous]
+                     i [0 3 6]]
+               (= (expected-row i)
+                  (row-entries (div! (of-a a i) (of-b b i) (of-y (ge factory m n) i)))) => true)))
+    (facts "Matrices: all combinations of layouts, whole and with gaps."
+           (doseq [a [(ge-of as :column) (ge-of as :row)]
+                   b [(ge-of bs :column) (ge-of bs :row)]
+                   layout [:column :row]]
+             (= expected (ge-entries (div! a b (ge factory m n {:layout layout})))) => true)
+           (doseq [layout [:column :row]]
+             (= expected (ge-entries (div! (sub-of as layout) (sub-of bs layout)
+                                           (sub-of (repeat (* m n) 0) layout)))) => true)
+           (let [zeros (repeat (* m n) 0)]
+             (doseq [of-a [ge-of sub-of]
+                     of-b [ge-of sub-of]
+                     of-y [ge-of sub-of]
+                     layout-a [:column :row]
+                     layout-b [:column :row]
+                     layout-y [:column :row]]
+               (= expected (ge-entries (div! (of-a as layout-a) (of-b bs layout-b)
+                                             (of-y zeros layout-y)))) => true)))
+    (facts "Triangular and symmetric matrices."
+           (let [k 50
+                 sq-as (take (* k k) as)
+                 sq-bs (take (* k k) bs)]
+             (doseq [uplo [:lower :upper]
+                     layout-a [:column :row]
+                     layout-b [:column :row]
+                     layout-y [:column :row]
+                     [constructor options] [[tr {}] [sy {}]]]
+               (let [a (constructor factory k sq-as (assoc options :layout layout-a :uplo uplo))
+                     b (constructor factory k sq-bs (assoc options :layout layout-b :uplo uplo))
+                     y (div! a b (constructor factory k (assoc options :layout layout-y :uplo uplo)))]
+                 (every? true? (for [i (range k) j (range k)
+                                     :when (if (= :lower uplo) (<= (long j) (long i)) (<= (long i) (long j)))]
+                                 (= (quotient (a i j) (b i j)) (->real (y i j)))))
+                 => true))))))
+
+(test-exact-div accelerate-double double double-array)
+(test-exact-div accelerate-float float float-array)
 
 (random-test/test-all accelerate-double)
 (random-test/test-all accelerate-float)
