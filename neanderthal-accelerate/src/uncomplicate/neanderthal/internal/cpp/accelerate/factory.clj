@@ -122,6 +122,34 @@
       (. vdsp ~method (~ptr ~a) (stride ~a) (~ptr ~b) (stride ~b) zero# 0 zero# 0 (~ptr ~y) (stride ~y) (dim ~a))
       ~y)))
 
+(defmacro strided-div
+  "Divides `n` entries of buffers `a` and `b` into `y` with vForce's vvdiv, which, unlike vDSP_vdiv,
+  is correctly rounded, but does not support strides. Strided entries are first copied to
+  contiguous vectors created by factory `fact`."
+  [t vsuffix ptr fact n a strd-a b strd-b y strd-y]
+  `(let [n# ~n
+         size# (cpp/int-ptr (pointer (int n#)))]
+     (if (= 1 ~strd-a ~strd-b ~strd-y)
+       (. vforce ~(vvforce vsuffix 'div) ~y ~a ~b size#)
+       (with-release [temp-a# (create-vector ~fact n# false)
+                      temp-b# (create-vector ~fact n# false)]
+         (. blas_new ~(cblas t 'copy) n# ~a ~strd-a (~ptr temp-a#) 1)
+         (. blas_new ~(cblas t 'copy) n# ~b ~strd-b (~ptr temp-b#) 1)
+         (. vforce ~(vvforce vsuffix 'div) (~ptr temp-a#) (~ptr temp-a#) (~ptr temp-b#) size#)
+         (. blas_new ~(cblas t 'copy) n# (~ptr temp-a#) 1 ~y ~strd-y)))))
+
+(defmacro vector-div [t vsuffix ptr a b y]
+  `(do
+     (when (< 0 (dim ~a))
+       (let [a# (~ptr ~a)
+             strd-a# (stride ~a)
+             b# (~ptr ~b)
+             strd-b# (stride ~b)
+             y# (~ptr ~y)
+             strd-y# (stride ~y)]
+         (strided-div ~t ~vsuffix ~ptr (factory ~y) (dim ~a) a# strd-a# b# strd-b# y# strd-y#)))
+     ~y))
+
 (defmacro vector-linear-frac [dsuffix ptr cpp-ptr cast a b scalea shifta scaleb shiftb y]
   `(let [a# (~ptr ~a)
          strd-a# (stride ~a)
@@ -215,7 +243,7 @@
           ~y)))))
 
 (defmacro real-math* [name t vsuffix dsuffix ptr cpp-ptr cast
-                      vector-vforce vector-vdsp
+                      vector-vforce vector-vdsp vector-div
                       vector-linear-frac sigmoid-over-tanh
                       vector-ramp vector-relu vector-elu zero]
   `(extend-type ~name
@@ -227,7 +255,7 @@
        (~vector-vdsp ~(vvdsp dsuffix 'vmul) ~ptr a# b# y#)
        y#)
      (div [_# a# b# y#]
-       (~vector-vdsp ~(vvdsp dsuffix 'vdiv) ~ptr b# a# y#)
+       (~vector-div ~t ~vsuffix ~ptr a# b# y#)
        y#)
      (inv [_# a# y#]
        (~vector-vforce ~(vvforce vsuffix 'rec) ~ptr a# y#)
@@ -417,7 +445,7 @@
 
 (defmacro real-vector-math* [name t vsuffix dsuffix ptr cpp-ptr cast zero]
   `(real-math* ~name ~t ~vsuffix ~dsuffix ~ptr ~cpp-ptr ~cast
-               vector-vforce vector-vdsp
+               vector-vforce vector-vdsp vector-div
                vector-linear-frac vector-sigmoid-over-tanh
                vector-ramp vector-relu vector-elu
                ~zero))
@@ -635,6 +663,19 @@
                             (. vdsp ~method buff-a# ld-a# buff-b# ld-b# zero# 0 zero# 0 buff-y# 1 len#))))
       ~y)))
 
+(defmacro matrix-div [t vsuffix ptr a b y]
+  `(do
+     (when (< 0 (dim ~a))
+       (let [buff-a# (~ptr ~a 0)
+             buff-b# (~ptr ~b 0)
+             buff-y# (~ptr ~y 0)
+             surface# (cpp/int-ptr (pointer (int (.surface (region ~y)))))]
+         (full-storage-map ~a ~b ~y len# buff-a# buff-b# buff-y# ld-a# ld-b#
+                           (. vforce ~(vvforce vsuffix 'div) buff-y# buff-a# buff-b# surface#)
+                           (strided-div ~t ~vsuffix ~ptr (factory ~y) len#
+                                        buff-a# ld-a# buff-b# ld-b# buff-y# 1))))
+     ~y))
+
 (defmacro matrix-linear-frac [dsuffix ptr cpp-ptr cast a b scalea shifta scaleb shiftb y]
   `(do
      (when (< 0 (dim ~a))
@@ -792,7 +833,7 @@
 
 (defmacro real-matrix-math* [name t vsuffix dsuffix ptr cpp-ptr cast zero]
   `(real-math* ~name ~t ~vsuffix ~dsuffix ~ptr ~cpp-ptr ~cast
-               matrix-vforce matrix-vdsp
+               matrix-vforce matrix-vdsp matrix-div
                matrix-linear-frac matrix-sigmoid-over-tanh
                matrix-ramp matrix-relu matrix-elu
                ~zero))
